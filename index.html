@@ -99,6 +99,9 @@ body{font-family:var(--font);background:var(--bg);color:var(--text);min-height:1
 .hmeta{font-size:11px;color:var(--text2);margin-top:2px}
 .hcycle{font-weight:600;color:var(--text)}
 .hts{font-size:11px;color:var(--text3);text-align:right;white-space:nowrap;flex-shrink:0}
+.hdel{flex:none;border:1px solid transparent;background:none;color:var(--text3);cursor:pointer;border-radius:4px;width:24px;height:24px;font-size:16px;line-height:1;font-family:var(--font)}
+.hdel:hover{border-color:var(--border);color:#b91c1c;background:var(--surface)}
+.hdel:focus-visible{outline:2px solid var(--accent2);outline-offset:1px}
 .empty{padding:2.5rem;text-align:center;color:var(--text2);font-size:14px;border:1px dashed var(--border);border-radius:var(--rl)}
 .loading{padding:3rem;text-align:center;color:var(--text2);font-size:14px}
 .sg{background:var(--surface);border:1px solid var(--border);border-radius:var(--rl);padding:2rem;max-width:620px;margin:1.5rem auto;text-align:left}
@@ -730,7 +733,14 @@ window.markDone=function(id){
     if(hist.length>1000)hist=hist.slice(0,1000);
     qSave('__history__',hist);
     // Done stays Done - a person must press "Roll to next cycle" to advance
-  }else if(cur==='Completed'){states[id]='Not Started';}
+  }else if(cur==='Completed'){
+    states[id]='Not Started';
+    // Un-ticking means it wasn't really done: drop the completion logged for this cycle,
+    // otherwise History and "Fix periods" would still treat the cycle as completed.
+    const due=getEff(t),key=due?ymd(due):null;
+    const i=hist.findIndex(x=>x.id===id&&x.cycleDue===key);
+    if(i>=0){hist.splice(i,1);qSave('__history__',hist);}
+  }
   qSave(id,stateOf(id));
   updateRollBtn();
   renderCur();
@@ -985,10 +995,10 @@ function rEnt(){
   if(pf)tasks=tasks.filter(t=>t.p===pf);
   if(cf)tasks=tasks.filter(t=>t.c===cf);
   if(ff)tasks=tasks.filter(t=>t.f===ff);
-  const rf=document.getElementById('ef-r')?.value||'';
-  const sf=document.getElementById('ef-s')?.value||'';
-  if(rf)tasks=tasks.filter(t=>responsible[t.id]===rf);
-  if(sf)tasks=tasks.filter(t=>support[t.id]===sf);
+  // Person filter: matches responsible OR support by default; Role narrows it to one of them
+  const pe=document.getElementById('ef-person')?.value||'';
+  const role=document.getElementById('ef-role')?.value||'either';
+  if(pe)tasks=tasks.filter(t=>role==='res'?responsible[t.id]===pe:role==='sup'?support[t.id]===pe:(responsible[t.id]===pe||support[t.id]===pe));
   const ebar=ENTITIES.map(e=>'<button class="ebtn'+(e===selEnt?' active':'')+'" onclick="pickEnt(\''+e.replace(/'/g,"\\'")+'\')">'+(ESHORT[e]||e)+'</button>').join('')
     +(selEnt.indexOf('SPV')===0?'<button class="ebtn" style="background:var(--accent);color:#fff;border-color:transparent;margin-left:8px" onclick="openDupModal(\''+selEnt.replace(/'/g,"\\'")+'\')">+ Duplicate as new SPV</button>':'');
   const cats=[...new Set(tasks.map(t=>t.c))];
@@ -1012,8 +1022,10 @@ function rEnt(){
     +'<select id="ef-p" onchange="rEnt()"><option value="">All</option>'+['Critical','High','Medium','Low'].map(v=>'<option'+(v===pf?' selected':'')+'>'+v+'</option>').join('')+'</select>'
     +'<label>Category:</label><select id="ef-c" onchange="rEnt()"><option value="">All</option>'+['Regulatory','Operations','Financial','Administrative'].map(v=>'<option'+(v===cf?' selected':'')+'>'+v+'</option>').join('')+'</select>'
     +'<label>Frequency:</label><select id="ef-f" onchange="rEnt()"><option value="">All</option>'+['Monthly','Quarterly','Semestral','Annual','One Time','Event-Driven'].map(v=>'<option'+(v===ff?' selected':'')+'>'+v+'</option>').join('')+'</select>'
-    +'<label>Responsible:</label><select id="ef-r" onchange="rEnt()"><option value="">All</option>'+allAssigned(responsible).map(n=>'<option'+(n===rf?' selected':'')+'>'+n+'</option>').join('')+'</select>'
-    +'<label>Support:</label><select id="ef-s" onchange="rEnt()"><option value="">All</option>'+allAssigned(support).map(n=>'<option'+(n===sf?' selected':'')+'>'+n+'</option>').join('')+'</select>'
+    +'<label for="ef-person">Person:</label><select id="ef-person" onchange="rEnt()" title="Shows tasks where this person is responsible or support"><option value="">All</option>'
+      +[...new Set([...allAssigned(responsible),...allAssigned(support)])].sort((a,b)=>a.localeCompare(b)).map(n=>'<option value="'+esc(n)+'"'+(n===pe?' selected':'')+'>'+esc(n)+'</option>').join('')+'</select>'
+    +'<select id="ef-role" onchange="rEnt()" aria-label="Role"'+(pe?'':' disabled')+'>'
+      +[['either','Responsible or support'],['res','Responsible only'],['sup','Support only']].map(([v,l])=>'<option value="'+v+'"'+(v===role?' selected':'')+'>'+l+'</option>').join('')+'</select>'
     +'<button onclick="toggleDoneOneTime()" style="margin-left:8px;padding:5px 12px;border-radius:var(--r);border:1px solid var(--border);background:'+(showDoneOneTime?'var(--accent)':'var(--surface)')+';color:'+(showDoneOneTime?'#fff':'var(--text2)')+';font-size:12px;cursor:pointer;font-family:var(--font)">'+(showDoneOneTime?'Hide completed setup':'Show completed setup')+'</button>'
     +'</div>'+body;
 }
@@ -1098,15 +1110,23 @@ function rUp(){
 }
 
 
+window.removeHist=function(i){
+  const x=hist[i];if(!x)return;
+  const when=new Date(x.completedAt).toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'});
+  if(!confirm('Remove this completion from History?\n\n'+x.task+'\n'+(ESHORT[x.entity]||x.entity)+' · '+(x.cycleLabel||x.freq)+' · '+when+'\n\nUse this for tasks ticked by mistake. The task\'s current status and due date are not changed.'))return;
+  hist.splice(i,1);qSave('__history__',hist);
+  rHist();updateFixBtn();
+};
 function rHist(){
   const ef=document.getElementById('hf-e')?.value||'',cf=document.getElementById('hf-c')?.value||'';
   let h=hist;if(ef)h=h.filter(x=>x.entity===ef);if(cf)h=h.filter(x=>x.cat===cf);
   const rows=h.length?h.map(x=>{
     const cd=new Date(x.completedAt);
     return'<div class="hrow"><div class="hdot"></div><div class="hbody">'
-      +'<div class="htask" title="'+x.task+'">'+x.task+'</div>'
+      +'<div class="htask" title="'+esc(x.task)+'">'+esc(x.task)+'</div>'
       +'<div class="hmeta">'+(ESHORT[x.entity]||x.entity)+' &nbsp;·&nbsp; '+x.cat+' &nbsp;·&nbsp; <span class="hcycle">'+(x.cycleLabel||x.freq)+'</span> &nbsp;·&nbsp; '+x.completedBy+'</div>'
-      +'</div><div class="hts">'+cd.toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'})+'<br><span style="font-size:10px">'+cd.toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'})+'</span></div></div>';
+      +'</div><div class="hts">'+cd.toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'})+'<br><span style="font-size:10px">'+cd.toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'})+'</span></div>'
+      +'<button class="hdel" onclick="removeHist('+hist.indexOf(x)+')" title="Remove this entry (e.g. ticked by mistake)" aria-label="Remove entry">×</button></div>';
   }).join(''):'<div style="padding:2.5rem;text-align:center;color:var(--text2);font-size:14px">No completions logged yet.</div>';
   document.getElementById('t-history').innerHTML=
     '<div class="frow"><label>Entity:</label>'
